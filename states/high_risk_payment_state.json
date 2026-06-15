@@ -1,0 +1,38 @@
+{
+  "screen_id": "screen_payment",
+  "app_package": "com.example.payment",
+  "activity": "PaymentActivity",
+  "timestamp": "2026-06-13T00:00:00+00:00",
+  "screenshot_path": null,
+  "elements": [
+    {
+      "id": "e1",
+      "text": "确认支付",
+      "role": "button",
+      "bbox": [100, 600, 500, 720],
+      "clickable": true,
+      "editable": false,
+      "scrollable": false,
+      "enabled": true,
+      "source": ["accessibility"],
+      "confidence": 1.0
+    },
+    {
+      "id": "e2",
+      "text": "取消",
+      "role": "button",
+      "bbox": [100, 760, 500, 880],
+      "clickable": true,
+      "editable": false,
+      "scrollable": false,
+      "enabled": true,
+      "source": ["accessibility"],
+      "confidence": 1.0
+    }
+  ],
+  "page_semantics": {
+    "page_type": "payment_page",
+    "has_popup": false
+  }
+}
+

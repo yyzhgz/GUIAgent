@@ -1,0 +1,7 @@
+id: demo_extract
+name: Demo information extraction task
+goal: 点击搜索框并输入信息抽取
+expected:
+  success_text: null
+max_steps: 8
+

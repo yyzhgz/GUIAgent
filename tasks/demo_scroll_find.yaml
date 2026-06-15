@@ -1,0 +1,6 @@
+id: demo_scroll_find
+name: Demo scroll/search task
+goal: 点击搜索框并输入滑动查找
+expected:
+  success_text: null
+max_steps: 10

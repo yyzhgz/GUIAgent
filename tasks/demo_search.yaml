@@ -1,0 +1,6 @@
+id: demo_search
+name: Demo search task
+goal: 点击搜索框并输入咖啡
+expected:
+  success_text: null
+max_steps: 8

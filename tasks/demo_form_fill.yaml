@@ -1,0 +1,6 @@
+id: demo_form_fill
+name: Demo form fill task
+goal: 点击搜索框并输入表单测试
+expected:
+  success_text: null
+max_steps: 8

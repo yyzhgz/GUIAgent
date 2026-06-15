@@ -1,0 +1,6 @@
+id: demo_popup
+name: Demo popup/back task
+goal: 返回上一页
+expected:
+  success_text: null
+max_steps: 8

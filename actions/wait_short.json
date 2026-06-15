@@ -1,0 +1,7 @@
+{
+  "action": "wait",
+  "duration_ms": 10,
+  "reason": "manual wait validation",
+  "risk_level": "low"
+}
+

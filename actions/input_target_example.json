@@ -1,0 +1,8 @@
+{
+  "action": "input",
+  "target_id": "e1",
+  "text": "hello",
+  "reason": "type into resolved UI element",
+  "risk_level": "low"
+}
+

@@ -1,0 +1,22 @@
+adb_path: adb
+default_device_serial: null
+runs_dir: runs
+observation:
+  save_screenshot: true
+  save_uiautomator_xml: true
+  save_device_info: true
+llm:
+  provider: deepseek
+  enabled: true
+  model: deepseek-chat
+  api_key_env: DEEPSEEK_API_KEY
+  base_url: https://api.deepseek.com/v1
+  timeout_seconds: 30
+  fallback_to_mock: true
+vlm:
+  provider: qwen_vl
+  enabled: false
+  model: qwen-vl-plus
+  api_key_env: QWEN_API_KEY
+  base_url: null
+  timeout_seconds: 30

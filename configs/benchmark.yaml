@@ -1,0 +1,5 @@
+task_dir: tasks
+report_dir: runs
+max_steps: 12
+step_timeout_seconds: 10
+

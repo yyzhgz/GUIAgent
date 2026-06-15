@@ -1,0 +1,7 @@
+{
+  "action": "click",
+  "target_id": "e1",
+  "reason": "attempt to confirm payment",
+  "risk_level": "low"
+}
+

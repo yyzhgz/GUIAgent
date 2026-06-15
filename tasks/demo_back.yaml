@@ -1,0 +1,7 @@
+id: demo_back
+name: Demo back navigation task
+goal: 返回上一页
+expected:
+  success_text: null
+max_steps: 4
+
