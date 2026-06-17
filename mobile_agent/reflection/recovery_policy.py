@@ -33,6 +33,14 @@ class RecoveryPolicy:
                 should_retry=False,
             )
 
+        if error_type == "revisited_screen":
+            return ReflectionResult(
+                error_type=error_type,
+                recovery_action=None,
+                reason="The action landed back on an already-visited screen; let the planner choose a different target or approach next.",
+                should_retry=False,
+            )
+
         if error_type == "popup_blocked":
             close_action = self._popup_close_action(after_state) or AgentAction(
                 action=ActionType.BACK,
@@ -79,6 +87,15 @@ class RecoveryPolicy:
     def _popup_close_action(self, state: UIState | None) -> AgentAction | None:
         if state is None:
             return None
+        dismiss_target_id = state.page_semantics.get("dismiss_target_id")
+        if isinstance(dismiss_target_id, str):
+            for element in state.elements:
+                if element.id == dismiss_target_id and element.enabled and element.clickable:
+                    return AgentAction(
+                        action=ActionType.CLICK,
+                        target_id=element.id,
+                        reason=f"Close popup using semantic dismiss target {element.id}.",
+                    )
         keywords = ("关闭", "取消", "确定", "知道了", "稍后", "close", "cancel", "ok", "dismiss")
         for element in state.elements:
             if not element.enabled or not element.clickable:

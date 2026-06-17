@@ -43,6 +43,7 @@ class MockLLMClient(BaseLLMClient):
         ui_state: UIState,
         history: list[dict],
         app_memory: dict | None = None,
+        task_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         context = {
             "task": task,
@@ -59,6 +60,21 @@ class MockLLMClient(BaseLLMClient):
             "should_retry": False,
             "recovery_action": None,
         }
+
+    def judge_completion(
+        self,
+        task: str,
+        ui_state: UIState,
+        history: list[dict[str, Any]],
+        task_plan: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "complete": False,
+            "reason": "MockLLMClient cannot judge task completion; only rule-based task templates are supported.",
+        }
+
+    def decompose_task(self, task: str, ui_state: UIState) -> dict[str, Any]:
+        return {"subgoals": [{"goal": task, "done_when": "The task instruction is satisfied."}]}
 
     def chat(self, message: str, context: dict[str, Any] | None = None) -> str:
         context = context or {}

@@ -10,6 +10,8 @@ class ErrorDetector:
         status = verification.status if isinstance(verification, VerificationResult) else verification.get("status")
         if status == "no_change":
             return "no_change"
+        if status == "revisited_screen":
+            return "revisited_screen"
         if status == "popup_blocked":
             return "popup_blocked"
         if status == "target_not_found":

@@ -39,8 +39,42 @@ def main() -> int:
     parser.add_argument("--run-dir", default=None)
     parser.add_argument("--app-memory", default="memory/app_memory.json")
     parser.add_argument("--dry-run", action="store_true", help="Plan and save trajectory without sending ADB input.")
-    parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument("--max-steps", type=int, default=10)
+    parser.add_argument(
+        "--resume-from",
+        default=None,
+        help="Run directory containing a pending_confirmation.json to resume (after a safety_blocked pause).",
+    )
+    parser.add_argument(
+        "--decision",
+        choices=["allow", "deny", "abort"],
+        default=None,
+        help="Required with --resume-from: allow the pending action once, deny it, or abort the task.",
+    )
     args = parser.parse_args()
+
+    if args.resume_from:
+        if not args.decision:
+            parser.error("--decision is required when using --resume-from.")
+        run_dir = Path(args.resume_from)
+        config = load_config(args.config)
+        runner = StepwiseAgentRunner(
+            task=args.task,
+            config=config,
+            run_dir=run_dir,
+            app_memory=None,
+            dry_run=args.dry_run,
+            max_steps=args.max_steps,
+        )
+        try:
+            summary = runner.resume(args.decision)
+        except ValueError as exc:
+            print(json.dumps({"success": False, "status": "resume_failed", "error": str(exc), "run_dir": str(run_dir)}, ensure_ascii=False, indent=2))
+            return 4
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if summary.get("status") == "awaiting_confirmation":
+            return 5
+        return 0 if summary.get("success") else 3
 
     run_dir = Path(args.run_dir) if args.run_dir else Path("runs") / f"agent_{utc_now_iso().replace(':', '-').replace('.', '-')}"
     observation_dir = run_dir / "observation"
@@ -105,6 +139,8 @@ def main() -> int:
             max_steps=args.max_steps,
         ).run()
         print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if summary.get("status") == "awaiting_confirmation":
+            return 5
         return 0 if summary.get("success") else 3
     except ActionValidationError as exc:
         print(json.dumps({"success": False, "status": "invalid_action", "error": str(exc), "run_dir": str(run_dir)}, ensure_ascii=False, indent=2))

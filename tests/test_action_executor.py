@@ -17,6 +17,10 @@ class FakeADB:
     def press_enter(self):
         self.calls.append(("press_enter",))
 
+    def press_search(self):
+        self.calls.append(("press_search",))
+        return "fake search"
+
     def swipe(self, x1, y1, x2, y2, duration_ms=300):
         self.calls.append(("swipe", x1, y1, x2, y2, duration_ms))
 
@@ -83,7 +87,7 @@ def test_executor_submits_after_focusing_target():
     result = ActionExecutor(adb).execute({"action": "submit", "target_id": "e1"}, sample_state())
 
     assert result.success is True
-    assert adb.calls == [("tap", 60, 120), ("press_enter",)]
+    assert adb.calls == [("tap", 60, 120), ("press_search",)]
 
 
 def test_executor_supports_swipe_back_home_wait_and_done():

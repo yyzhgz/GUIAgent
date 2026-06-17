@@ -37,7 +37,7 @@ def test_rule_based_planner_opens_app_from_launcher_before_searching():
 
 def test_stepwise_planner_denies_optional_permission_popup():
     class AllowTooRiskyClient:
-        def decide_next_action(self, task, ui_state, history, app_memory=None):
+        def decide_next_action(self, task, ui_state, history, app_memory=None, task_plan=None):
             return {"action": "click", "target_id": "e2", "reason": "allow permission", "risk_level": "low"}
 
     state = UIState(
@@ -58,7 +58,7 @@ def test_stepwise_planner_denies_optional_permission_popup():
 
 def test_stepwise_planner_falls_back_when_model_action_is_invalid():
     class InvalidActionClient:
-        def decide_next_action(self, task, ui_state, history, app_memory=None):
+        def decide_next_action(self, task, ui_state, history, app_memory=None, task_plan=None):
             return {"action": "teleport", "reason": "bad model output"}
 
     state = UIState(

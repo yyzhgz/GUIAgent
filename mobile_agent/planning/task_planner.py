@@ -23,6 +23,15 @@ class RuleBasedPlanner:
 
         search_text = self._extract_input_text(normalized)
         if search_text is not None or self._mentions_search(normalized):
+            app_icon = self._find_app_launch_candidate(normalized, ui_state)
+            if app_icon is not None:
+                return [
+                    AgentAction(
+                        action=ActionType.CLICK,
+                        target_id=app_icon.id,
+                        reason=f"Open app from launcher using icon {app_icon.id}.",
+                    )
+                ]
             search_box = self.grounder.find_search_box(ui_state)
             first_content = self._find_first_content_candidate(ui_state) if self._requires_open_first_result(normalized) else None
             if search_box is not None:
@@ -43,15 +52,6 @@ class RuleBasedPlanner:
                         )
                     )
             elif first_content is None:
-                app_icon = self._find_app_launch_candidate(normalized, ui_state)
-                if app_icon is not None:
-                    return [
-                        AgentAction(
-                            action=ActionType.CLICK,
-                            target_id=app_icon.id,
-                            reason=f"Open app from launcher using icon {app_icon.id}.",
-                        )
-                    ]
                 return [
                     AgentAction(
                         action=ActionType.FAIL,
@@ -160,6 +160,8 @@ class RuleBasedPlanner:
     def _find_app_launch_candidate(self, task: str, ui_state: UIState) -> UIElement | None:
         if not self._wants_open_app(task):
             return None
+        if not self._looks_like_launcher(ui_state):
+            return None
         candidates = [
             element
             for element in ui_state.elements
@@ -173,6 +175,11 @@ class RuleBasedPlanner:
         if not scored:
             return None
         return sorted(scored, key=lambda item: (-item[0], item[1].bbox[1], item[1].bbox[0]))[0][1]
+
+    def _looks_like_launcher(self, ui_state: UIState) -> bool:
+        if ui_state.app_package and "launcher" in ui_state.app_package.lower():
+            return True
+        return any(element.text == "主屏幕" for element in ui_state.elements)
 
     def _wants_open_app(self, task: str) -> bool:
         lowered = task.lower()

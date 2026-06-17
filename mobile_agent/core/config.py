@@ -2,11 +2,39 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+_DOTENV_LOADED = False
+
+
+def _load_dotenv(path: str | Path = ".env") -> None:
+    """Populate os.environ from a .env file, without overriding existing vars.
+
+    Minimal parser (KEY=VALUE per line, '#' comments, blank lines skipped) to
+    avoid adding a python-dotenv dependency for this single use case.
+    """
+    global _DOTENV_LOADED
+    if _DOTENV_LOADED:
+        return
+    _DOTENV_LOADED = True
+
+    env_path = Path(path)
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
 @dataclass(slots=True)
@@ -20,6 +48,7 @@ class AgentConfig:
 
 
 def load_config(path: str | Path = "configs/default.yaml") -> AgentConfig:
+    _load_dotenv()
     config_path = Path(path)
     if not config_path.exists():
         return AgentConfig()

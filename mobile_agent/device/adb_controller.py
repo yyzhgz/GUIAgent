@@ -214,6 +214,18 @@ class ADBController:
         self.ensure_device()
         self.shell("input", "keyevent", "ENTER")
 
+    def press_search(self) -> str:
+        self.ensure_device()
+        try:
+            import uiautomator2 as u2
+
+            device = u2.connect(self.serial) if self.serial else u2.connect()
+            device.press("Search")
+            return "uiautomator2 press search"
+        except Exception:
+            self.shell("input", "keyevent", "ENTER")
+            return "enter key fallback"
+
     def back(self) -> None:
         self.ensure_device()
         self.shell("input", "keyevent", "BACK")

@@ -1,6 +1,7 @@
 from mobile_agent.core.schema import ActionType, AgentAction, UIElement, UIState
 from mobile_agent.execution.action_executor import ActionExecutor
 from mobile_agent.safety.risk_detector import RiskDetector
+from mobile_agent.safety.safety_policy import SafetyPolicy
 
 
 class FakeADB:
@@ -94,3 +95,32 @@ def test_action_executor_blocks_sensitive_input_text():
     assert result.status == "safety_blocked"
     assert adb.calls == []
 
+
+def test_safety_policy_allows_known_popup_dismiss_target_on_risky_page():
+    state = UIState(
+        screen_id="login_popup",
+        elements=[
+            UIElement(
+                id="e1",
+                text="登录后才能继续操作",
+                role="text",
+                bbox=[0, 1491, 1200, 1528],
+                source=["accessibility"],
+            ),
+            UIElement(
+                id="e2",
+                text="",
+                role="image",
+                bbox=[1116, 1439, 1200, 1523],
+                clickable=True,
+                source=["accessibility"],
+            ),
+        ],
+        page_semantics={"has_popup": True, "dismiss_target_id": "e2"},
+    )
+    action = AgentAction(action=ActionType.CLICK, target_id="e2", reason="close popup")
+
+    risk = SafetyPolicy().check(action, ui_state=state, target=state.elements[1])
+
+    assert risk.blocked is False
+    assert risk.risk_level == "low"

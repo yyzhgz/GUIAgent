@@ -8,6 +8,7 @@ message so the rest of the agent can continue with Accessibility Tree data.
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 from typing import Any
 
 from mobile_agent.core.schema import OCRText
@@ -25,8 +26,16 @@ class OCRObserver:
         import pytesseract
         from pytesseract import Output
 
+        tesseract_cmd = self._find_tesseract_cmd()
+        if tesseract_cmd:
+            pytesseract.pytesseract.tesseract_cmd = str(tesseract_cmd)
+
         image = Image.open(image_path)
-        data: dict[str, Any] = pytesseract.image_to_data(image, output_type=Output.DICT)
+        data: dict[str, Any] = pytesseract.image_to_data(
+            image,
+            lang=self._ocr_language(tesseract_cmd),
+            output_type=Output.DICT,
+        )
         results: list[OCRText] = []
         count = len(data.get("text", []))
         for index in range(count):
@@ -55,3 +64,27 @@ class OCRObserver:
         except (TypeError, ValueError):
             return 0.0
 
+    def _find_tesseract_cmd(self) -> Path | None:
+        configured = shutil.which("tesseract")
+        if configured:
+            return Path(configured)
+        candidates = (
+            Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+            Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+        )
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
+
+    def _ocr_language(self, tesseract_cmd: Path | None) -> str:
+        tessdata_dir = self._tessdata_dir(tesseract_cmd)
+        if tessdata_dir and (tessdata_dir / "chi_sim.traineddata").exists():
+            return "chi_sim+eng"
+        return "eng"
+
+    def _tessdata_dir(self, tesseract_cmd: Path | None) -> Path | None:
+        if not tesseract_cmd:
+            return None
+        tessdata = tesseract_cmd.parent / "tessdata"
+        return tessdata if tessdata.exists() else None

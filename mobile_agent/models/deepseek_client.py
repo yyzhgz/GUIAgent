@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
-import re
+import ssl
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -21,11 +23,15 @@ class DeepSeekClient(BaseLLMClient):
         base_url: str = "https://api.deepseek.com/v1",
         model: str = "deepseek-chat",
         timeout_seconds: int = 30,
+        max_retries: int = 3,
+        retry_backoff_seconds: float = 1.0,
     ) -> None:
         self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY")
         self.base_url = os.getenv("DEEPSEEK_BASE_URL", base_url).rstrip("/")
         self.model = os.getenv("DEEPSEEK_MODEL", model)
         self.timeout_seconds = timeout_seconds
+        self.max_retries = max(1, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
 
     def is_available(self) -> bool:
         return bool(self.api_key)
@@ -46,8 +52,9 @@ class DeepSeekClient(BaseLLMClient):
         ui_state: UIState,
         history: list[dict[str, Any]],
         app_memory: dict | None = None,
+        task_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        payload = self._chat_json(self._next_action_prompt(task, ui_state, history, app_memory))
+        payload = self._chat_json(self._next_action_prompt(task, ui_state, history, app_memory, task_plan))
         actions = normalize_action_list(payload)
         return actions[0]
 
@@ -57,6 +64,43 @@ class DeepSeekClient(BaseLLMClient):
             "error_type, reason, should_retry, and optional recovery_action.\n"
             f"Context:\n{json.dumps(context, ensure_ascii=False)}"
         )
+
+    def judge_completion(
+        self,
+        task: str,
+        ui_state: UIState,
+        history: list[dict[str, Any]],
+        task_plan: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload = self._chat_json(
+            self._completion_judge_prompt(task, ui_state, history, task_plan),
+            system_prompt=(
+                "You judge whether an Android GUI agent has finished a user task. "
+                "Return JSON only: {\"complete\": true|false, \"reason\": \"...\"}. "
+                "Only return complete=true if the latest UIState clearly reflects the "
+                "requested end state of the task. If unsure, return complete=false."
+            ),
+        )
+        if isinstance(payload, list):
+            payload = payload[0] if payload else {}
+        return payload if isinstance(payload, dict) else {}
+
+    def decompose_task(self, task: str, ui_state: UIState) -> dict[str, Any]:
+        payload = self._chat_json(
+            self._task_decomposition_prompt(task, ui_state),
+            system_prompt=(
+                "You break an Android GUI task into an ordered list of concrete subgoals, "
+                "grounded in what is actually visible on the current screen. Return JSON only: "
+                "{\"subgoals\": [{\"goal\": \"...\", \"done_when\": \"...\"}, ...]}. "
+                "Use at most 6 subgoals. Each done_when should describe an observable UI state, "
+                "not an internal flag."
+            ),
+        )
+        if isinstance(payload, list):
+            payload = {"subgoals": payload}
+        if not isinstance(payload, dict) or not isinstance(payload.get("subgoals"), list):
+            return {"subgoals": []}
+        return payload
 
     def chat(self, message: str, context: dict[str, Any] | None = None) -> str:
         if not self.is_available():
@@ -71,7 +115,7 @@ class DeepSeekClient(BaseLLMClient):
         )
         return self._chat_text(prompt)
 
-    def _chat_json(self, prompt: str) -> dict[str, Any] | list[dict[str, Any]]:
+    def _chat_json(self, prompt: str, system_prompt: str | None = None) -> dict[str, Any] | list[dict[str, Any]]:
         if not self.is_available():
             raise ModelUnavailableError("DEEPSEEK_API_KEY is not configured.")
 
@@ -80,7 +124,7 @@ class DeepSeekClient(BaseLLMClient):
             "messages": [
                 {
                     "role": "system",
-                    "content": (
+                    "content": system_prompt or (
                         "You plan Android GUI actions. Return JSON only. "
                         "Never execute ADB or device operations. Supported actions: "
                         "click, input, submit, swipe, back, home, wait, done, fail."
@@ -90,21 +134,7 @@ class DeepSeekClient(BaseLLMClient):
             ],
             "temperature": 0,
         }
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise ModelUnavailableError(f"DeepSeek request failed: {exc}") from exc
-
+        data = self._post_chat(body)
         content = data["choices"][0]["message"]["content"]
         return extract_json_object(content)
 
@@ -123,22 +153,54 @@ class DeepSeekClient(BaseLLMClient):
             ],
             "temperature": 0.2,
         }
-        request = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
-                data = json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise ModelUnavailableError(f"DeepSeek request failed: {exc}") from exc
-
+        data = self._post_chat(body)
         return str(data["choices"][0]["message"]["content"]).strip()
+
+    def _post_chat(self, body: dict[str, Any]) -> dict[str, Any]:
+        last_error: BaseException | None = None
+        for attempt in range(1, self.max_retries + 1):
+            request = urllib.request.Request(
+                f"{self.base_url}/chat/completions",
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                    return json.loads(response.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                if 500 <= exc.code < 600 and attempt < self.max_retries:
+                    last_error = exc
+                    self._sleep_before_retry(attempt)
+                    continue
+                raise ModelUnavailableError(f"DeepSeek request failed: HTTP {exc.code} {exc.reason}") from exc
+            except self._retryable_errors() as exc:
+                last_error = exc
+                if attempt >= self.max_retries:
+                    break
+                self._sleep_before_retry(attempt)
+
+        raise ModelUnavailableError(f"DeepSeek request failed after {self.max_retries} attempts: {last_error}") from last_error
+
+    def _sleep_before_retry(self, attempt: int) -> None:
+        if self.retry_backoff_seconds <= 0:
+            return
+        time.sleep(self.retry_backoff_seconds * attempt)
+
+    def _retryable_errors(self) -> tuple[type[BaseException], ...]:
+        return (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            ConnectionResetError,
+            http.client.HTTPException,
+            ssl.SSLError,
+            json.JSONDecodeError,
+            UnicodeDecodeError,
+        )
 
     def _planning_prompt(self, task: str, ui_state: UIState, app_memory: dict | None) -> str:
         elements = [element.to_dict() for element in ui_state.elements[:80]]
@@ -167,99 +229,74 @@ class DeepSeekClient(BaseLLMClient):
         ui_state: UIState,
         history: list[dict[str, Any]],
         app_memory: dict | None,
+        task_plan: dict[str, Any] | None = None,
     ) -> str:
         elements = [element.to_dict() for element in ui_state.elements[:100]]
         compact_history = history[-8:]
-        progress_summary = self._progress_summary(task, ui_state, history)
         return (
             "You are running an Android GUI agent loop. Decide ONLY the next action from the latest UIState. "
-            "Use the history to avoid repeating failed actions. If the task is complete, return done. "
-            "The Progress Summary is authoritative: follow its next_required_stage and forbidden_actions. "
-            "Never repeat a click target whose previous verification.status was no_change; choose a different control. "
-            "If the UI says there are no results, no matching songs/items, or page_semantics.has_no_results is true, "
-            "return fail with a clear reason. Do not click the search query text, clear-query icon, or input field as if it were a result. "
-            "If a search query is already typed but the latest UIState still contains a search input plus history/suggestion/search context, "
-            "return submit with the search input target_id before clicking any result/content card. "
-            "If the task asks to open/click the first result/content/video/item, do not return done after only typing the query; "
-            "you must click a real result/content card first, and only return done when the latest page looks like the actual content/detail page, "
-            "not a search/history/suggestion page. "
+            "Use the task, the Task Plan, the history, and the latest UIState to figure out what stage of the "
+            "task you are at (e.g. opening an app, focusing an input field, typing, submitting, opening a "
+            "result, confirming a change took effect) and what the single next action should be.\n"
+            "General strategies that apply to any app or task:\n"
+            "- Never repeat a click/input on the same target_id whose previous verification.status was "
+            "no_change; choose a different element or a different approach (scroll, back, a nearby control).\n"
+            "- If the last verification.status was revisited_screen, the screen signature changed but you "
+            "landed back on a screen already seen earlier in this run (e.g. a flickering/auto-refreshing "
+            "surface, or a duplicate submission) -- do not treat that as forward progress; pick a different "
+            "element or approach, and do not call done based on it.\n"
+            "- If the UI clearly shows an empty-state message (no results, nothing found, etc.), return fail "
+            "with a clear reason instead of guessing further actions.\n"
+            "- After typing into a field, check whether the UI still looks like an input/suggestion surface; "
+            "if so, a submit/confirm action is usually still needed before the task can progress further.\n"
+            "- The Task Plan is a rough sketch you produced earlier; treat it as guidance, not a rigid script. "
+            "Re-evaluate against the live screen and skip/reorder subgoals that no longer apply.\n"
+            "- Only return done when the current UIState visibly reflects the requested end state of the task. "
+            "If you are not confident the task is finished, keep acting instead of returning done.\n"
             "Return exactly one JSON action object, no prose. Schema: "
             "{\"action\":\"click|input|submit|swipe|back|home|wait|done|fail\","
             "\"target_id\":null,\"x\":null,\"y\":null,\"text\":null,"
             "\"reason\":\"...\",\"risk_level\":\"low|medium|high\",\"direction\":null,\"duration_ms\":300}. "
             "Prefer target_id over coordinates. Never execute ADB. Never output natural language outside JSON.\n"
             f"Task: {task}\n"
+            f"Task Plan: {self._format_task_plan(task_plan)}\n"
             f"Latest UIState: {json.dumps({'screen_id': ui_state.screen_id, 'elements': elements, 'page_semantics': ui_state.page_semantics}, ensure_ascii=False)}\n"
-            f"Progress Summary: {progress_summary}\n"
             f"History: {json.dumps(compact_history, ensure_ascii=False)}\n"
             f"AppMemory: {json.dumps(app_memory or {}, ensure_ascii=False)}"
         )
 
-    def _progress_summary(self, task: str, ui_state: UIState, history: list[dict[str, Any]]) -> str:
-        query = self._extract_search_query(task)
-        wants_search = bool(query) or any(word in task.lower() for word in ("搜索", "搜", "search"))
-        wants_first_content = any(word in task.lower() for word in ("第一个", "第一条", "首个", "first")) and any(
-            word in task.lower() for word in ("内容", "结果", "视频", "直播", "content", "result", "video")
-        )
-        has_input = any(
-            record.get("action", {}).get("action") == "input" and record.get("verification", {}).get("success")
-            for record in history
-        )
-        has_submit = any(record.get("action", {}).get("action") == "submit" and record.get("result", {}).get("success") for record in history)
-        content_click_after_input = False
-        latest_input_index = None
-        for index, record in enumerate(history):
-            if record.get("action", {}).get("action") == "input" and record.get("verification", {}).get("success"):
-                latest_input_index = index
-        if latest_input_index is not None:
-            for record in history[latest_input_index + 1 :]:
-                action = record.get("action", {})
-                reason = (action.get("reason") or "").lower()
-                if action.get("action") == "click" and any(word in reason for word in ("content", "result", "内容", "结果", "carditem")):
-                    content_click_after_input = True
-
-        failed_targets = [
-            record.get("action", {}).get("target_id")
-            for record in history
-            if record.get("verification", {}).get("status") == "no_change" and record.get("action", {}).get("target_id")
-        ]
-        page_type = ui_state.page_semantics.get("page_type", "unknown")
-        if wants_search and not has_input:
-            next_stage = f"find_search_entry_and_input_query({query or 'unknown query'})"
-            forbidden = "Do not click feed/recommendation/content cards. Do not return done."
-        elif wants_search and has_input and not has_submit:
-            next_stage = "submit_search_or_wait_for_result_page"
-            forbidden = "Do not click history chips or feed cards before submitting if the page still shows search/history context."
-        elif wants_first_content and not content_click_after_input:
-            next_stage = "click_first_search_result_content"
-            forbidden = "Do not return done until a result/content item has been clicked after the search input."
-        else:
-            next_stage = "verify_current_page_matches_goal_then_done"
-            forbidden = "Return done only if current UI matches the requested searched content."
-
+    def _completion_judge_prompt(
+        self,
+        task: str,
+        ui_state: UIState,
+        history: list[dict[str, Any]],
+        task_plan: dict[str, Any] | None = None,
+    ) -> str:
+        elements = [element.to_dict() for element in ui_state.elements[:100]]
+        compact_history = history[-8:]
         return (
-            f"Original request: {task}. Current page_type={page_type}. "
-            f"Extracted search query={query!r}. Search input done={has_input}. Search submit done={has_submit}. "
-            f"Content click after input={content_click_after_input}. Failed click target_ids={failed_targets}. "
-            f"next_required_stage={next_stage}. forbidden_actions={forbidden}"
+            "Decide whether the original task below has been completed, based on the Task Plan, the action "
+            "history, and the latest UIState. Return JSON only: "
+            "{\"complete\": true|false, \"reason\": \"...\"}.\n"
+            f"Task: {task}\n"
+            f"Task Plan: {self._format_task_plan(task_plan)}\n"
+            f"Latest UIState: {json.dumps({'screen_id': ui_state.screen_id, 'page_semantics': ui_state.page_semantics, 'elements': elements}, ensure_ascii=False)}\n"
+            f"History: {json.dumps(compact_history, ensure_ascii=False)}"
         )
 
-    def _extract_search_query(self, task: str) -> str | None:
-        quoted = re.search(r"[\"'“”‘’]([^\"'“”‘’]+)[\"'“”‘’]", task)
-        if quoted:
-            return self._clean_query(quoted.group(1))
-        for marker in ("输入", "type", "搜索", "查找", "查询", "search for", "search"):
-            lowered = task.lower()
-            marker_lower = marker.lower()
-            index = lowered.find(marker_lower)
-            if index >= 0:
-                return self._clean_query(task[index + len(marker) :])
-        return None
+    def _task_decomposition_prompt(self, task: str, ui_state: UIState) -> str:
+        elements = [element.to_dict() for element in ui_state.elements[:100]]
+        return (
+            "Break the task below into an ordered list of concrete subgoals, based on what is "
+            "currently visible on screen (e.g. is the target app already open?). Return JSON only: "
+            "{\"subgoals\": [{\"goal\": \"...\", \"done_when\": \"...\"}, ...]}.\n"
+            f"Task: {task}\n"
+            f"Current UIState: {json.dumps({'screen_id': ui_state.screen_id, 'elements': elements, 'page_semantics': ui_state.page_semantics}, ensure_ascii=False)}"
+        )
 
-    def _clean_query(self, text: str) -> str | None:
-        text = text.strip(" \t\r\n,.;:!?，。；：！？\"'“”‘’")
-        for marker in ("并输入", "输入", "，点开", "，打开", "，点击", "点开第一", "打开第一", "点击第一", "第一个", "第一条", "首个", "并", "然后", "再", " and ", " then ", " open ", " click "):
-            index = text.find(marker)
-            if index >= 0:
-                text = text[:index]
-        return text.strip(" \t\r\n,.;:!?，。；：！？\"'“”‘’") or None
+    def _format_task_plan(self, task_plan: dict[str, Any] | None) -> str:
+        subgoals = (task_plan or {}).get("subgoals") if task_plan else None
+        if not subgoals:
+            return "(none)"
+        return json.dumps(subgoals, ensure_ascii=False)
+

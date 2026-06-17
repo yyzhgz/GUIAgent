@@ -12,7 +12,10 @@ llm:
   api_key_env: DEEPSEEK_API_KEY
   base_url: https://api.deepseek.com/v1
   timeout_seconds: 30
-  fallback_to_mock: true
+  max_retries: 3
+  retry_backoff_seconds: 1.0
+  fallback_to_mock: false
+  allow_rule_fallback: false
 vlm:
   provider: qwen_vl
   enabled: false

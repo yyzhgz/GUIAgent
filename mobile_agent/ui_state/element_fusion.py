@@ -41,6 +41,7 @@ class ElementFusion:
                 self._merge_ocr_into_element(matched, ocr_text)
             else:
                 fused.append(self._virtual_element(len(fused) + 1, ocr_text))
+        self._add_inferred_ime_search_button(fused)
         return self._renumber(fused)
 
     def _find_match(self, elements: list[UIElement], ocr_text: OCRText) -> UIElement | None:
@@ -67,12 +68,13 @@ class ElementFusion:
 
     def _virtual_element(self, index: int, ocr_text: OCRText) -> UIElement:
         confidence = min(1.0, max(0.0, ocr_text.confidence))
+        clickable = self._looks_clickable_ocr_text(ocr_text.text)
         return UIElement(
             id=f"e{index}",
             text=ocr_text.text,
-            role="virtual_text",
+            role="text_button" if clickable else "virtual_text",
             bbox=ocr_text.bbox,
-            clickable=False,
+            clickable=clickable,
             editable=False,
             scrollable=False,
             enabled=True,
@@ -102,3 +104,82 @@ class ElementFusion:
     def _normalize_text(self, text: str) -> str:
         return "".join(text.lower().split())
 
+    def _looks_clickable_ocr_text(self, text: str) -> bool:
+        normalized = self._normalize_text(text)
+        clickable_words = (
+            "搜索",
+            "search",
+            "go",
+            "enter",
+            "完成",
+            "前往",
+            "确定",
+            "提交",
+        )
+        return any(word in normalized for word in clickable_words)
+
+    def _add_inferred_ime_search_button(self, elements: list[UIElement]) -> None:
+        screen_width, screen_height = self._screen_size(elements)
+        ime_top = screen_height * 0.85
+        if any(
+            self._looks_clickable_ocr_text(element.text) and element.bbox[1] >= ime_top
+            for element in elements
+        ):
+            return
+        bottom_ocr = [
+            element
+            for element in elements
+            if "ocr" in element.source and element.bbox[1] >= ime_top
+        ]
+        clear_text = [
+            element
+            for element in bottom_ocr
+            if self._normalize_text(element.text) in {"clear", "text"}
+        ]
+        switch_ime = [
+            element
+            for element in bottom_ocr
+            if self._normalize_text(element.text) in {"switch", "ime"}
+        ]
+        if len(clear_text) < 2 or len(switch_ime) < 2:
+            return
+        clear_center = self._group_center_x(clear_text)
+        switch_center = self._group_center_x(switch_ime)
+        if switch_center <= clear_center:
+            return
+        center_x = int((clear_center + switch_center) / 2)
+        width = int(max(140, min(320, (switch_center - clear_center) * 0.48)))
+        top = max(1, min(element.bbox[1] for element in clear_text + switch_ime) - 24)
+        bottom = min(screen_height, max(element.bbox[3] for element in clear_text + switch_ime) + 24)
+        elements.append(
+            UIElement(
+                id=f"e{len(elements) + 1}",
+                text="Search",
+                role="text_button",
+                bbox=[
+                    max(0, center_x - width // 2),
+                    top,
+                    min(screen_width, center_x + width // 2),
+                    bottom,
+                ],
+                clickable=True,
+                editable=False,
+                scrollable=False,
+                enabled=True,
+                source=["ocr", "inferred"],
+                confidence=0.6,
+            )
+        )
+
+    def _group_center_x(self, elements: list[UIElement]) -> float:
+        left = min(element.bbox[0] for element in elements)
+        right = max(element.bbox[2] for element in elements)
+        return (left + right) / 2
+
+    def _screen_size(self, elements: list[UIElement]) -> tuple[int, int]:
+        if not elements:
+            return (1200, 1920)
+        return (
+            max(max(element.bbox[0], element.bbox[2]) for element in elements) or 1200,
+            max(max(element.bbox[1], element.bbox[3]) for element in elements) or 1920,
+        )

@@ -46,11 +46,12 @@ def classify_intent(message: str) -> Intent:
     text = message.strip()
     lowered = text.lower()
 
-    if is_observation_question(text):
+    if is_observation_question(text) and not _has_strong_action_intent(text):
         return "observe"
 
     action_keywords = (
         "打开",
+        "点开",
         "点击",
         "点一下",
         "输入",
@@ -88,7 +89,34 @@ def classify_intent(message: str) -> Intent:
         return "act"
     if any(keyword in lowered for keyword in english_action_keywords):
         return "act"
+    if is_observation_question(text):
+        return "observe"
     return "chat"
+
+
+def _has_strong_action_intent(text: str) -> bool:
+    lowered = text.lower()
+    strong_keywords = (
+        "打开",
+        "点开",
+        "输入",
+        "搜索",
+        "搜一下",
+        "查找",
+        "查询",
+        "返回",
+        "滑动",
+        "播放",
+        "暂停",
+        "关闭",
+        "提交",
+        "确认",
+        "安装",
+        "卸载",
+        "登录",
+    )
+    strong_english = ("open ", "tap ", "type ", "input ", "search ", "swipe ", "play ")
+    return any(keyword in text for keyword in strong_keywords) or any(keyword in lowered for keyword in strong_english)
 
 
 def is_observation_question(task: str) -> bool:
@@ -109,7 +137,10 @@ def is_observation_question(task: str) -> bool:
     )
     if any(keyword in lowered for keyword in keywords):
         return True
-    return "app" in lowered and not any(word in lowered for word in ("打开", "点击", "输入", "删除", "支付", "登录"))
+    return "app" in lowered and not any(
+        word in lowered
+        for word in ("打开", "点开", "点击", "输入", "搜索", "删除", "支付", "登录", "open", "tap", "click", "input", "search")
+    )
 
 
 def clickable_elements(ui_state_path: Path) -> list[dict]:
@@ -217,7 +248,60 @@ def run_task(task: str, config: str, dry_run: bool) -> int:
         print(completed.stdout)
         if completed.stderr:
             print(completed.stderr)
+        return completed.returncode
+
+    while summary and summary.get("status") == "awaiting_confirmation":
+        decision = ask_safety_confirmation(summary)
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "scripts/run_agent.py",
+                "--config",
+                config,
+                "--task",
+                task,
+                "--resume-from",
+                summary.get("run_dir"),
+                "--decision",
+                decision,
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        summary = parse_summary(completed.stdout)
+        if summary:
+            describe_summary(summary)
+        else:
+            print(completed.stdout)
+            if completed.stderr:
+                print(completed.stderr)
+            return completed.returncode
+
     return completed.returncode
+
+
+def ask_safety_confirmation(summary: dict) -> str:
+    risk = summary.get("risk_assessment") or {}
+    action = summary.get("pending_action") or {}
+    event("任务被安全策略拦截，需要你确认：")
+    print(f"  风险等级: {risk.get('risk_level')}")
+    print(f"  命中关键词: {risk.get('matched_keywords')}")
+    print(f"  目标文本: {risk.get('target_text')!r}")
+    print(f"  原因: {risk.get('reason')}")
+    print(f"  待执行动作: {action.get('action')} target_id={action.get('target_id')} text={action.get('text')!r}")
+    print(f"  模型给出的理由: {action.get('reason')!r}")
+    while True:
+        choice = input("是否允许执行该动作？[y]允许一次 / [n]拒绝并让Agent换方式 / [a]终止任务 > ").strip().lower()
+        if choice in {"y", "yes"}:
+            return "allow"
+        if choice in {"n", "no"}:
+            return "deny"
+        if choice in {"a", "abort"}:
+            return "abort"
+        print("请输入 y / n / a。")
 
 
 def parse_summary(stdout: str) -> dict | None:
@@ -256,6 +340,8 @@ def describe_summary(summary: dict) -> None:
         else:
             event(f"第 {index} 步状态：{status} - {result.get('message')}{verification_status}")
 
+    if summary.get("status") == "awaiting_confirmation":
+        return
     if summary.get("success"):
         say(f"执行完成。轨迹已保存到 {summary.get('trajectory_path')}。")
     else:

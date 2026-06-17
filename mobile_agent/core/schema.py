@@ -122,6 +122,7 @@ class ExecutionResult:
     status: str
     message: str = ""
     executed: bool = False
+    risk_assessment: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
